@@ -1,0 +1,42 @@
+/* DevStack */
+
+.devstack-menu { min-width: 380px; }
+.devstack-header-title { font-weight: bold; font-size: 1.1em; }
+.devstack-profile-label { max-width: 300px; }
+
+.devstack-panel-icon.devstack-status-ok     { color: #57e389; }
+.devstack-panel-icon.devstack-status-busy   { color: #f8e45c; }
+.devstack-panel-icon.devstack-status-failed { color: #ff7b63; }
+
+.devstack-row { spacing: 8px; }
+.devstack-unit-icon { icon-size: 16px; }
+
+.devstack-title-box { spacing: 6px; }
+.devstack-title { font-weight: bold; }
+.devstack-subtitle { font-size: 0.85em; color: rgba(255, 255, 255, 0.65); }
+
+.devstack-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.3);
+}
+.devstack-dot-ok     { background-color: #57e389; }
+.devstack-dot-busy   { background-color: #f8e45c; }
+.devstack-dot-failed { background-color: #ff7b63; }
+
+.devstack-icon-button { padding: 6px; border-radius: 99px; }
+.devstack-icon-button StIcon { icon-size: 16px; }
+.devstack-switch-button { padding: 0 2px; }
+
+.devstack-actions { padding-top: 0; }
+.devstack-actions-box { spacing: 4px; }
+.devstack-action {
+  font-size: 0.8em;
+  padding: 3px 6px;
+  border-radius: 99px;
+}
+.devstack-action:checked {
+  background-color: -st-accent-color;
+  color: -st-accent-fg-color;
+}

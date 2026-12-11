@@ -1,0 +1,22 @@
+[Unit]
+Description=DevStack demo web server (Caddy)
+X-DevStack-Name=Web (Caddy)
+X-DevStack-Icon=network-server-symbolic
+X-DevStack-Category=web
+X-DevStack-Url=http://localhost:8088
+X-DevStack-Order=50
+
+[Container]
+ContainerName=devstack-web
+Image=docker.io/library/caddy:2-alpine
+Exec=caddy file-server --root /srv --listen :80 --browse
+PublishPort=127.0.0.1:8088:80
+Volume=%h/.local/share/devstack/web:/srv:ro,Z
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:80/
+HealthInterval=10s
+HealthStartPeriod=5s
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120

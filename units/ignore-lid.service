@@ -1,0 +1,12 @@
+[Unit]
+Description=Ignore lid close (keep running with the lid closed)
+X-DevStack-Icon=laptop-symbolic
+X-DevStack-Category=power
+X-DevStack-Order=20
+X-DevStack-Name=Ignore lid
+X-DevStack-Panel=yes
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/systemd-inhibit --what=handle-lid-switch --mode=block --who=DevStack --why="DevStack: ignore lid close" /usr/bin/sleep infinity
+Restart=on-failure

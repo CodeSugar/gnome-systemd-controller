@@ -1,0 +1,12 @@
+[Unit]
+Description=Stay awake (inhibit idle and suspend)
+X-DevStack-Icon=my-caffeine-on-symbolic
+X-DevStack-Category=power
+X-DevStack-Order=10
+X-DevStack-Name=Stay awake
+X-DevStack-Panel=yes
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gnome-session-inhibit --app-id=devstack --inhibit=idle --inhibit=suspend --reason="DevStack: stay awake" --inhibit-only
+Restart=on-failure

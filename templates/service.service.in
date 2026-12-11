@@ -1,0 +1,11 @@
+[Unit]
+Description=DevStack: @NAME@
+X-DevStack-Name=@NAME@
+X-DevStack-Icon=@ICON@
+X-DevStack-Category=@CATEGORY@
+@URL_LINE@
+
+[Service]
+Type=simple
+ExecStart=@EXEC@
+Restart=on-failure

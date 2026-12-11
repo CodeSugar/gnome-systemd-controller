@@ -1,0 +1,6 @@
+[Unit]
+Description=Tag in the wrong section is ignored
+
+[Service]
+X-DevStack-Category=web
+ExecStart=/bin/true

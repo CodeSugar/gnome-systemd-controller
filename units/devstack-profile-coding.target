@@ -1,0 +1,6 @@
+[Unit]
+Description=DevStack profile: coding
+Wants=stay-awake.service web.service
+X-DevStack-Category=profile
+X-DevStack-Name=Coding
+X-DevStack-Icon=applications-engineering-symbolic

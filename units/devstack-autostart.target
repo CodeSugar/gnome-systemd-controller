@@ -1,0 +1,6 @@
+[Unit]
+Description=DevStack units started at login
+# Members are added by drop-ins in devstack-autostart.target.d/<unit>.conf (Wants=<unit>)
+
+[Install]
+WantedBy=default.target

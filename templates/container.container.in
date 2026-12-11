@@ -1,0 +1,15 @@
+[Unit]
+Description=DevStack: @NAME@
+X-DevStack-Name=@NAME@
+X-DevStack-Icon=@ICON@
+X-DevStack-Category=@CATEGORY@
+@URL_LINE@
+
+[Container]
+ContainerName=devstack-@NAME@
+Image=@IMAGE@
+@PORT_LINE@
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120

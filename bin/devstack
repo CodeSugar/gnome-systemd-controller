@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# devstack: install and inspect DevStack systemd user units and Podman Quadlets.
+# The units/ directory of this repository is the source of truth; this script
+# only symlinks it into the places systemd and Quadlet read from.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+UNITS_SRC="$REPO/units"
+QUADLET_SRC="$UNITS_SRC/quadlet"
+TEMPLATES="$REPO/templates"
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+UNIT_DIR="$CONFIG_HOME/systemd/user"
+QUADLET_DIR="$CONFIG_HOME/containers/systemd/devstack"
+DATA_DIR="$DATA_HOME/devstack"
+GENERATOR_DIR="$RUNTIME_DIR/systemd/generator"
+AUTOSTART_DROPINS="$UNIT_DIR/devstack-autostart.target.d"
+
+QUADLET_EXTS=(container volume network build pod kube image)
+PLAIN_EXTS=(service target timer socket path)
+
+if [[ -t 1 ]]; then
+    C_RED=$'\e[31m' C_GRN=$'\e[32m' C_YEL=$'\e[33m' C_DIM=$'\e[2m' C_BLD=$'\e[1m' C_RST=$'\e[0m'
+else
+    C_RED='' C_GRN='' C_YEL='' C_DIM='' C_BLD='' C_RST=''
+fi
+
+die()  { echo "${C_RED}error:${C_RST} $*" >&2; exit 1; }
+info() { echo "${C_DIM}::${C_RST} $*"; }
+ok()   { echo "${C_GRN}✓${C_RST} $*"; }
+warn() { echo "${C_YEL}!${C_RST} $*"; }
+
+usage() {
+    cat <<EOF
+Usage: devstack <command> [args]
+
+Commands:
+  install [name...]     Link units/quadlets from the repo (all if no name), pull images, reload
+  uninstall [name...]   Stop and unlink units (all DevStack units if no name)
+  new container <name> --image IMG [--port HOST[:CTR]] [--icon ICON] [--category CAT] [--url URL]
+  new service   <name> --exec "CMD" [--icon ICON] [--category CAT] [--url URL]
+                        Create a unit in units/ from a template and install it
+  list                  List tagged (X-DevStack-*) units known to systemd
+  status                One line per tagged unit: state, uptime, memory, URL
+  autostart <name> on|off  Start a unit at login (via devstack-autostart.target)
+  doctor                Check the environment
+EOF
+}
+
+# Name of the systemd unit Quadlet generates for a quadlet file name.
+quadlet_unit_name() {
+    local file="$1" base ext
+    base="${file%.*}"; ext="${file##*.}"
+    case "$ext" in
+        container|kube) echo "$base.service" ;;
+        *)              echo "$base-$ext.service" ;;
+    esac
+}
+
+# Repo files belonging to a short name (e.g. "web" -> web.container).
+repo_files_for() {
+    local name="$1" ext f
+    for ext in "${QUADLET_EXTS[@]}"; do
+        f="$QUADLET_SRC/$name.$ext"; [[ -e "$f" ]] && echo "$f"
+    done
+    for ext in "${PLAIN_EXTS[@]}"; do
+        f="$UNITS_SRC/$name.$ext"; [[ -e "$f" ]] && echo "$f"
+    done
+    [[ "$name" == *.* && -e "$UNITS_SRC/$name" ]] && echo "$UNITS_SRC/$name"
+    [[ "$name" == *.* && -e "$QUADLET_SRC/$name" ]] && echo "$QUADLET_SRC/$name"
+    return 0
+}
+
+all_repo_files() {
+    local ext
+    shopt -s nullglob
+    local f
+    for ext in "${QUADLET_EXTS[@]}"; do for f in "$QUADLET_SRC"/*."$ext"; do echo "$f"; done; done
+    for ext in "${PLAIN_EXTS[@]}"; do for f in "$UNITS_SRC"/*."$ext"; do echo "$f"; done; done
+    shopt -u nullglob
+}
+
+is_quadlet_file() { [[ "$(dirname "$1")" == "$QUADLET_SRC" ]]; }
+
+# Systemd unit name for a repo file.
+unit_name_for_file() {
+    local f="$1"
+    if is_quadlet_file "$f"; then quadlet_unit_name "$(basename "$f")"; else basename "$f"; fi
+}
+
+seed_data_dir() {
+    # units/quadlet/<name>/ is seed content copied once to ~/.local/share/devstack/<name>/
+    local name="$1" src="$QUADLET_SRC/$1"
+    [[ -d "$src" ]] || return 0
+    if [[ -d "$DATA_DIR/$name" ]]; then
+        info "data dir $DATA_DIR/$name exists, keeping it"
+    else
+        mkdir -p "$DATA_DIR"
+        cp -r "$src" "$DATA_DIR/$name"
+        ok "seeded $DATA_DIR/$name"
+    fi
+}
+
+pull_images() {
+    local f img
+    for f in "$@"; do
+        [[ "$f" == *.container ]] || continue
+        img="$(sed -n 's/^Image=\(.*\)$/\1/p' "$f" | head -1)"
+        [[ -n "$img" && "$img" != *.image && "$img" != *.build ]] || continue
+        if podman image exists "$img" 2>/dev/null; then
+            info "image $img present"
+        else
+            info "pulling $img"
+            podman pull -q "$img" >/dev/null && ok "pulled $img" || warn "could not pull $img (it will be pulled on first start)"
+        fi
+    done
+}
+
+quadlet_bin() {
+    local p
+    for p in /usr/libexec/podman/quadlet /usr/lib/podman/quadlet /usr/lib/systemd/user-generators/podman-user-generator; do
+        [[ -x "$p" ]] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+validate_quadlets() {
+    local q out
+    q="$(quadlet_bin)" || { warn "quadlet binary not found, skipping validation"; return 0; }
+    if out="$("$q" -dryrun -user 2>&1)"; then
+        ok "quadlet dry-run OK"
+    else
+        echo "$out" | grep -iE 'error|warn' >&2 || echo "$out" >&2
+        die "quadlet dry-run failed"
+    fi
+}
+
+cmd_install() {
+    local files=() f name
+    if (($#)); then
+        for name in "$@"; do
+            mapfile -t -O "${#files[@]}" files < <(repo_files_for "$name")
+            [[ -n "$(repo_files_for "$name")" ]] || die "no unit named '$name' in $UNITS_SRC"
+        done
+    else
+        mapfile -t files < <(all_repo_files)
+    fi
+    ((${#files[@]})) || die "nothing to install"
+
+    mkdir -p "$UNIT_DIR" "$QUADLET_DIR"
+    for f in "${files[@]}"; do
+        if is_quadlet_file "$f"; then
+            ln -sfn "$f" "$QUADLET_DIR/$(basename "$f")"
+            seed_data_dir "$(basename "${f%.*}")"
+        else
+            ln -sfn "$f" "$UNIT_DIR/$(basename "$f")"
+        fi
+        ok "linked $(basename "$f")"
+    done
+
+    pull_images "${files[@]}"
+    systemctl --user daemon-reload
+    validate_quadlets
+    if [[ -e "$UNIT_DIR/devstack-autostart.target" ]]; then
+        systemctl --user enable devstack-autostart.target >/dev/null 2>&1 || true
+    fi
+    ok "installed. Try: devstack status"
+}
+
+installed_links() {
+    # Symlinks in our target dirs that point into this repo.
+    local f
+    shopt -s nullglob
+    for f in "$QUADLET_DIR"/* "$UNIT_DIR"/*; do
+        [[ -L "$f" ]] && [[ "$(readlink -f "$f")" == "$UNITS_SRC"/* ]] && echo "$f"
+    done
+    shopt -u nullglob
+}
+
+cmd_uninstall() {
+    local links=() l target unit name
+    if (($#)); then
+        for name in "$@"; do
+            while IFS= read -r l; do
+                target="$(readlink -f "$l")"
+                [[ "$(basename "${target%.*}")" == "$name" || "$(basename "$target")" == "$name" ]] && links+=("$l")
+            done < <(installed_links)
+        done
+    else
+        mapfile -t links < <(installed_links)
+    fi
+    ((${#links[@]})) || { warn "nothing installed"; return 0; }
+
+    for l in "${links[@]}"; do
+        target="$(readlink -f "$l")"
+        unit="$(unit_name_for_file "$target")"
+        if [[ "$unit" == devstack-autostart.target ]]; then
+            systemctl --user disable devstack-autostart.target >/dev/null 2>&1 || true
+        fi
+        systemctl --user stop "$unit" 2>/dev/null || true
+        rm -f "$AUTOSTART_DROPINS/$unit.conf"
+        rm -f "$l"
+        ok "removed $(basename "$l") ($unit)"
+    done
+    systemctl --user daemon-reload
+    info "data in $DATA_DIR is kept"
+}
+
+render_template() {
+    # render_template <template> <dest> KEY=VALUE...
+    local tpl="$1" dest="$2"; shift 2
+    local content kv key val
+    content="$(<"$tpl")"
+    for kv in "$@"; do
+        key="${kv%%=*}"; val="${kv#*=}"
+        content="${content//@$key@/$val}"
+    done
+    # drop lines that rendered empty placeholders
+    printf '%s\n' "$content" | sed '/^$/{N;/^\n$/D}' | grep -v '^@.*@$' > "$dest"
+}
+
+cmd_new() {
+    local kind="${1:-}" name="${2:-}"
+    [[ -n "$kind" && -n "$name" ]] || { usage; exit 1; }
+    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || die "name must be [a-zA-Z0-9_-]+"
+    shift 2
+    local image="" port="" icon="" category="" url="" exec_cmd=""
+    while (($#)); do
+        case "$1" in
+            --image) image="$2"; shift 2 ;;
+            --port) port="$2"; shift 2 ;;
+            --icon) icon="$2"; shift 2 ;;
+            --category) category="$2"; shift 2 ;;
+            --url) url="$2"; shift 2 ;;
+            --exec) exec_cmd="$2"; shift 2 ;;
+            *) die "unknown option $1" ;;
+        esac
+    done
+
+    local dest port_line="" url_line=""
+    case "$kind" in
+        container)
+            [[ -n "$image" ]] || die "--image is required"
+            dest="$QUADLET_SRC/$name.container"
+            if [[ -n "$port" ]]; then
+                local host="${port%%:*}" ctr="${port#*:}"
+                [[ "$port" == *:* ]] || ctr="$host"
+                port_line="PublishPort=127.0.0.1:$host:$ctr"
+                [[ -n "$url" ]] || url="http://localhost:$host"
+            fi
+            ;;
+        service)
+            [[ -n "$exec_cmd" ]] || die "--exec is required"
+            dest="$UNITS_SRC/$name.service"
+            ;;
+        *) die "kind must be 'container' or 'service'" ;;
+    esac
+    [[ -e "$dest" ]] && die "$dest already exists"
+    [[ -n "$url" ]] && url_line="X-DevStack-Url=$url"
+
+    mkdir -p "$(dirname "$dest")"
+    render_template "$TEMPLATES/$kind.$kind.in" "$dest" \
+        "NAME=$name" "IMAGE=$image" "EXEC=$exec_cmd" \
+        "ICON=${icon:-system-run-symbolic}" "CATEGORY=${category:-other}" \
+        "PORT_LINE=$port_line" "URL_LINE=$url_line"
+    ok "created ${dest#$REPO/}"
+    cmd_install "$name"
+}
+
+# Tagged unit files known to systemd: user config dir (incl. links) + generator output.
+tagged_unit_files() {
+    local f
+    shopt -s nullglob
+    for f in "$UNIT_DIR"/*.service "$UNIT_DIR"/*.target "$GENERATOR_DIR"/*.service; do
+        grep -q '^X-DevStack-' "$f" 2>/dev/null && echo "$f"
+    done
+    shopt -u nullglob
+}
+
+tag_value() { sed -n "s/^X-DevStack-$2=\(.*\)$/\1/p" "$1" | head -1; }
+
+cmd_list() {
+    local f
+    while IFS= read -r f; do
+        printf '%-28s %-10s %s\n' "$(basename "$f")" "$(tag_value "$f" Category)" "$(tag_value "$f" Name)"
+    done < <(tagged_unit_files)
+}
+
+human_bytes() {
+    local b="$1"
+    [[ "$b" =~ ^[0-9]+$ ]] || { echo "-"; return; }
+    awk -v b="$b" 'BEGIN{ split("B KiB MiB GiB TiB",u); i=1; while (b>=1024 && i<5){b/=1024;i++} printf (i==1?"%d %s":"%.1f %s"), b, u[i] }'
+}
+
+human_since() {
+    local us="$1" now secs
+    [[ "$us" =~ ^[0-9]+$ && "$us" != 0 ]] || { echo "-"; return; }
+    now="$(date +%s)"; secs=$(( now - us / 1000000 ))
+    if   ((secs < 60));    then echo "${secs}s"
+    elif ((secs < 3600));  then echo "$((secs/60))m"
+    elif ((secs < 86400)); then echo "$((secs/3600))h $((secs%3600/60))m"
+    else echo "$((secs/86400))d $((secs%86400/3600))h"; fi
+}
+
+cmd_status() {
+    local f unit state sub mem since dot url line
+    while IFS= read -r f; do
+        unit="$(basename "$f")"
+        [[ "$(tag_value "$f" Category)" == profile ]] && continue
+        declare -A p=()
+        while IFS='=' read -r k v; do p[$k]="$v"; done < <(
+            systemctl --user show "$unit" -p ActiveState,SubState,MemoryCurrent,ActiveEnterTimestampMonotonic,ActiveEnterTimestamp --timestamp=unix 2>/dev/null)
+        state="${p[ActiveState]:-unknown}"; sub="${p[SubState]:-}"
+        case "$state" in
+            active)                  dot="${C_GRN}●${C_RST}" ;;
+            activating|deactivating|reloading) dot="${C_YEL}●${C_RST}" ;;
+            failed)                  dot="${C_RED}●${C_RST}" ;;
+            *)                       dot="${C_DIM}○${C_RST}" ;;
+        esac
+        since="-"; mem="-"
+        if [[ "$state" == active ]]; then
+            since="$(human_since "$(( ${p[ActiveEnterTimestamp]#@} * 1000000 ))" 2>/dev/null || echo -)"
+            mem="$(human_bytes "${p[MemoryCurrent]:-}")"
+        fi
+        url="$(tag_value "$f" Url)"
+        printf -v line '%s %-22s %-22s %8s %10s  %s' "$dot" "${unit%.service}" "$state/$sub" "$since" "$mem" "$url"
+        echo "$line"
+        unset p
+    done < <(tagged_unit_files)
+}
+
+cmd_autostart() {
+    local name="${1:-}" mode="${2:-}" unit
+    [[ -n "$name" && "$mode" =~ ^(on|off)$ ]] || die "usage: devstack autostart <name> on|off"
+    unit="$name"; [[ "$unit" == *.* ]] || unit="$unit.service"
+    if [[ "$mode" == on ]]; then
+        mkdir -p "$AUTOSTART_DROPINS"
+        printf '[Unit]\nWants=%s\n' "$unit" > "$AUTOSTART_DROPINS/$unit.conf"
+        ok "$unit will start at login"
+    else
+        rm -f "$AUTOSTART_DROPINS/$unit.conf"
+        ok "$unit will not start at login"
+    fi
+    systemctl --user daemon-reload
+}
+
+cmd_doctor() {
+    local rc=0 q
+    command -v systemctl >/dev/null && ok "systemd $(systemctl --version | head -1 | awk '{print $2}')" || { warn "systemctl missing"; rc=1; }
+    command -v podman >/dev/null && ok "podman $(podman --version | awk '{print $3}')" || { warn "podman missing"; rc=1; }
+    q="$(quadlet_bin)" && ok "quadlet at $q" || { warn "quadlet not found"; rc=1; }
+    command -v gnome-session-inhibit >/dev/null && ok "gnome-session-inhibit present" || { warn "gnome-session-inhibit missing (stay-awake will fail)"; rc=1; }
+    [[ -d "$QUADLET_DIR" ]] && ok "quadlet dir $QUADLET_DIR" || warn "quadlet dir missing: run devstack install"
+    systemctl --user is-enabled devstack-autostart.target >/dev/null 2>&1 \
+        && ok "devstack-autostart.target enabled" || warn "devstack-autostart.target not enabled"
+    if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" == yes ]]; then
+        ok "linger enabled (units keep running after logout)"
+    else
+        info "linger disabled: units stop at logout (enable with: loginctl enable-linger)"
+    fi
+    if [[ -r /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers ]]; then
+        ok "user cgroup controllers: $(cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers")"
+    fi
+    if [[ -n "$q" ]] && ! "$q" -dryrun -user >/dev/null 2>&1; then warn "quadlet dry-run reports errors"; rc=1; fi
+    local n; n="$(tagged_unit_files | wc -l)"
+    ok "$n tagged unit(s) visible to systemd"
+    return $rc
+}
+
+main() {
+    local cmd="${1:-}"; shift || true
+    case "$cmd" in
+        install)   cmd_install "$@" ;;
+        uninstall) cmd_uninstall "$@" ;;
+        new)       cmd_new "$@" ;;
+        list|ls)   cmd_list ;;
+        status|st) cmd_status ;;
+        autostart) cmd_autostart "$@" ;;
+        doctor)    cmd_doctor ;;
+        -h|--help|help|"") usage ;;
+        *) usage; exit 1 ;;
+    esac
+}
+main "$@"

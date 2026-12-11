@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="devstack">
+  <schema id="org.gnome.shell.extensions.devstack" path="/org/gnome/shell/extensions/devstack/">
+    <key name="pinned-units" type="as">
+      <default>[]</default>
+      <summary>Extra units to show</summary>
+      <description>Unit names shown even though they carry no X-DevStack-* tags.</description>
+    </key>
+    <key name="hidden-units" type="as">
+      <default>[]</default>
+      <summary>Units to hide</summary>
+    </key>
+    <key name="auto-reload" type="b">
+      <default>true</default>
+      <summary>Run daemon-reload when unit or Quadlet files change</summary>
+    </key>
+    <key name="notify-on-failure" type="b">
+      <default>true</default>
+      <summary>Notify when a unit fails</summary>
+    </key>
+    <key name="show-resources" type="b">
+      <default>true</default>
+      <summary>Show memory and CPU in the menu</summary>
+    </key>
+    <key name="sample-interval" type="u">
+      <range min="1" max="60"/>
+      <default>2</default>
+      <summary>Resource sampling interval in seconds (only while the menu is open)</summary>
+    </key>
+    <key name="terminal-command" type="s">
+      <default>''</default>
+      <summary>Terminal used to show logs</summary>
+      <description>Command prefix such as "ptyxis --". Empty picks ptyxis, kgx or gnome-terminal.</description>
+    </key>
+  </schema>
+</schemalist>

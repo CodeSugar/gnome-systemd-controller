@@ -1,0 +1,10 @@
+{
+  "uuid": "devstack@gnome-systemd-controller",
+  "name": "DevStack",
+  "description": "See and control your development stack at a glance: systemd user services and Podman Quadlet containers tagged with X-DevStack-* keys.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.devstack",
+  "gettext-domain": "devstack",
+  "version-name": "0.1.0",
+  "url": ""
+}

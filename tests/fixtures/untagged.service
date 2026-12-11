@@ -1,0 +1,6 @@
+[Unit]
+Description=Plain service
+X-Other=1
+
+[Service]
+ExecStart=/bin/true
